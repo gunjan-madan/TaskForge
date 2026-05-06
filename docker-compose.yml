@@ -1,0 +1,112 @@
+# TaskForge — Docker Compose
+#
+# Usage:
+#   1. Copy .env.example to .env and fill in NEXTAUTH_SECRET
+#   2. Ensure Ollama is running on the host: ollama serve && ollama pull llama3
+#   3. Run: docker-compose up --build
+#   4. Open http://localhost:3000
+#
+# To use Claude API instead of Ollama:
+#   Set AI_PROVIDER=claude and ANTHROPIC_API_KEY in .env
+
+version: "3.9"
+
+services:
+
+  # ─────────────────────────────────────────────
+  # PostgreSQL
+  # ─────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: taskforge-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: taskforge
+      POSTGRES_USER: taskforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-taskforge_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskforge -d taskforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - taskforge-net
+
+  # ─────────────────────────────────────────────
+  # TaskForge App (Next.js + Socket.io)
+  # ─────────────────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    container_name: taskforge-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+
+      # ── Database ──────────────────────────────
+      DATABASE_URL: postgresql://taskforge:${POSTGRES_PASSWORD:-taskforge_dev}@postgres:5432/taskforge
+
+      # ── Auth ──────────────────────────────────
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?NEXTAUTH_SECRET must be set in .env}
+
+      # ── AI Provider ───────────────────────────
+      # AI_PROVIDER=ollama  → Ollama running on the host machine (default)
+      # AI_PROVIDER=claude  → Anthropic API (requires ANTHROPIC_API_KEY)
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+
+      # Ollama — runs on the host, not in Docker.
+      # Mac / Windows Docker Desktop: host.docker.internal works out of the box.
+      # Linux: replace host.docker.internal with the host IP (usually 172.17.0.1)
+      #        or add --add-host=host.docker.internal:host-gateway to this service.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3}
+
+      # Only required when AI_PROVIDER=claude
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+      # ── File Storage ──────────────────────────
+      FILE_STORAGE_PATH: /app/public/uploads
+
+    volumes:
+      # Uploads persist across container restarts
+      - uploads_data:/app/public/uploads
+
+    # entrypoint.sh: runs migrations, seeds if empty, then starts the server
+    entrypoint: ["/bin/sh", "/app/entrypoint.sh"]
+
+    networks:
+      - taskforge-net
+
+    # Linux only: allows host.docker.internal to resolve to the host
+    # Uncomment this block if you are on Linux and Ollama calls fail.
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+
+# ─────────────────────────────────────────────
+# Volumes
+# ─────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  uploads_data:
+    driver: local
+
+# ─────────────────────────────────────────────
+# Networks
+# ─────────────────────────────────────────────
+networks:
+  taskforge-net:
+    driver: bridge

@@ -1,0 +1,362 @@
+// TaskForge — Prisma Schema
+// Docs: https://pris.ly/d/prisma-schema
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum OrgRole {
+  ADMIN
+  PROJECT_MANAGER
+  DEVELOPER
+  VIEWER
+}
+
+enum ProjectType {
+  SCRUM
+  KANBAN
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum TicketType {
+  EPIC
+  STORY
+  TASK
+  BUG
+  SUBTASK
+}
+
+enum TicketStatus {
+  BACKLOG
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+  CANCELLED
+}
+
+enum Priority {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum SprintStatus {
+  PLANNED
+  ACTIVE
+  COMPLETED
+}
+
+enum NotificationEventType {
+  TICKET_ASSIGNED
+  TICKET_STATUS_CHANGED
+  COMMENT_ADDED
+  MENTION
+  SPRINT_STARTED
+  SPRINT_CLOSED
+  AI_ACTION
+}
+
+// ─────────────────────────────────────────────
+// ORGANIZATION
+// ─────────────────────────────────────────────
+
+model Organization {
+  id         String   @id @default(uuid())
+  name       String   @unique
+  slug       String   @unique
+  settings   Json     @default("{}")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  ownerId String @map("owner_id")
+  owner   User   @relation("OrgOwner", fields: [ownerId], references: [id])
+
+  users        User[]         @relation("OrgUsers")
+  projects     Project[]
+  activityLogs ActivityLog[]
+
+  @@map("organizations")
+}
+
+// ─────────────────────────────────────────────
+// USER
+// ─────────────────────────────────────────────
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  name         String
+  avatarUrl    String?   @map("avatar_url")
+  passwordHash String    @map("password_hash")
+  role         OrgRole   @default(DEVELOPER)
+  timezone     String    @default("UTC")
+  lastActiveAt DateTime? @map("last_active_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  notificationPreferences Json @default("{\"email_on_assign\":false,\"email_on_mention\":false,\"in_app_on_assign\":true,\"in_app_on_mention\":true,\"in_app_on_ai_action\":true}") @map("notification_preferences")
+
+  orgId String       @map("org_id")
+  org   Organization @relation("OrgUsers", fields: [orgId], references: [id])
+
+  ownedOrgs      Organization[]  @relation("OrgOwner")
+  projectMembers ProjectMember[]
+  assignedTickets Ticket[]       @relation("TicketAssignee")
+  reportedTickets Ticket[]       @relation("TicketReporter")
+  comments        Comment[]
+  activityLogs    ActivityLog[]
+  notifications   Notification[]
+
+  @@index([orgId])
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────
+// PROJECT
+// ─────────────────────────────────────────────
+
+model Project {
+  id          String        @id @default(uuid())
+  key         String
+  name        String
+  description String?
+  type        ProjectType   @default(SCRUM)
+  status      ProjectStatus @default(ACTIVE)
+  settings    Json          @default("{}")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  orgId     String       @map("org_id")
+  org       Organization @relation(fields: [orgId], references: [id])
+
+  createdById String @map("created_by")
+  createdBy   User   @relation(fields: [createdById], references: [id])
+
+  members      ProjectMember[]
+  tickets      Ticket[]
+  sprints      Sprint[]
+  activityLogs ActivityLog[]
+  sequence     ProjectSequence?
+
+  @@unique([orgId, key])
+  @@index([orgId])
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        String   @id @default(uuid())
+  role      OrgRole  @default(DEVELOPER)
+  joinedAt  DateTime @default(now()) @map("joined_at")
+
+  projectId String  @map("project_id")
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([projectId])
+  @@index([userId])
+  @@map("project_members")
+}
+
+// ─────────────────────────────────────────────
+// SPRINT
+// ─────────────────────────────────────────────
+
+model Sprint {
+  id        String       @id @default(uuid())
+  name      String
+  goal      String?
+  startDate DateTime     @map("start_date")
+  endDate   DateTime     @map("end_date")
+  status    SprintStatus @default(PLANNED)
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+
+  projectId String  @map("project_id")
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  createdById String @map("created_by")
+  createdBy   User   @relation(fields: [createdById], references: [id])
+
+  tickets      Ticket[]
+  activityLogs ActivityLog[]
+
+  @@index([projectId, status])
+  @@map("sprints")
+}
+
+// ─────────────────────────────────────────────
+// TICKET
+// ─────────────────────────────────────────────
+
+model Ticket {
+  id           String       @id @default(uuid())
+  ticketNumber Int          @map("ticket_number")
+  title        String
+  description  String?
+  type         TicketType   @default(TASK)
+  status       TicketStatus @default(BACKLOG)
+  priority     Priority     @default(MEDIUM)
+  storyPoints  Int?         @map("story_points")
+  dueDate      DateTime?    @map("due_date")
+  labels       String[]     @default([])
+  attachments  Json         @default("[]")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  projectId String  @map("project_id")
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  sprintId String? @map("sprint_id")
+  sprint   Sprint? @relation(fields: [sprintId], references: [id], onDelete: SetNull)
+
+  assigneeId String? @map("assignee_id")
+  assignee   User?   @relation("TicketAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  reporterId String @map("reporter_id")
+  reporter   User   @relation("TicketReporter", fields: [reporterId], references: [id])
+
+  // Sub-task relationship (a ticket can have one parent)
+  parentId String? @map("parent_id")
+  parent   Ticket? @relation("TicketSubtasks", fields: [parentId], references: [id], onDelete: SetNull)
+  subtasks Ticket[] @relation("TicketSubtasks")
+
+  // Epic relationship (a ticket can belong to one epic)
+  epicId     String? @map("epic_id")
+  epic       Ticket? @relation("TicketEpic", fields: [epicId], references: [id], onDelete: SetNull)
+  epicChildren Ticket[] @relation("TicketEpic")
+
+  comments     Comment[]
+  activityLogs ActivityLog[]
+
+  @@unique([projectId, ticketNumber])
+  @@index([projectId, sprintId])
+  @@index([projectId, status])
+  @@index([assigneeId, status])
+  @@index([projectId, type, status, createdAt])
+  @@map("tickets")
+}
+
+// ─────────────────────────────────────────────
+// PROJECT SEQUENCE (gap-free ticket numbering)
+// ─────────────────────────────────────────────
+
+model ProjectSequence {
+  projectId  String  @id @map("project_id")
+  nextNumber Int     @default(1) @map("next_number")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_sequences")
+}
+
+// ─────────────────────────────────────────────
+// COMMENT
+// ─────────────────────────────────────────────
+
+model Comment {
+  id        String   @id @default(uuid())
+  body      String
+  reactions Json     @default("[]")
+  edited    Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  ticketId String @map("ticket_id")
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  authorId String @map("author_id")
+  author   User   @relation(fields: [authorId], references: [id])
+
+  // Threaded replies
+  parentId String?   @map("parent_id")
+  parent   Comment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: SetNull)
+  replies  Comment[] @relation("CommentReplies")
+
+  @@index([ticketId, createdAt])
+  @@map("comments")
+}
+
+// ─────────────────────────────────────────────
+// ACTIVITY LOG
+// ─────────────────────────────────────────────
+
+model ActivityLog {
+  id        String   @id @default(uuid())
+  action    String   // e.g. "ticket.created", "ticket.status.changed"
+  fromValue Json?    @map("from_value")
+  toValue   Json?    @map("to_value")
+  timestamp DateTime @default(now())
+
+  // AI audit fields
+  aiTriggered Boolean @default(false) @map("ai_triggered")
+  aiPrompt    String? @map("ai_prompt")
+  aiIntent    String? @map("ai_intent")
+  aiAction    String? @map("ai_action")
+
+  orgId String       @map("org_id")
+  org   Organization @relation(fields: [orgId], references: [id])
+
+  actorId String @map("actor_id")
+  actor   User   @relation(fields: [actorId], references: [id])
+
+  projectId String?  @map("project_id")
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  ticketId String? @map("ticket_id")
+  ticket   Ticket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+
+  sprintId String? @map("sprint_id")
+  sprint   Sprint? @relation(fields: [sprintId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId, timestamp])
+  @@index([projectId, timestamp])
+  @@index([orgId, timestamp])
+  @@index([aiTriggered, timestamp])
+  @@map("activity_logs")
+}
+
+// ─────────────────────────────────────────────
+// NOTIFICATION
+// ─────────────────────────────────────────────
+
+model Notification {
+  id        String                @id @default(uuid())
+  type      NotificationEventType
+  title     String
+  body      String
+  read      Boolean               @default(false)
+  createdAt DateTime              @default(now()) @map("created_at")
+
+  // Optional deep-link targets
+  ticketId  String? @map("ticket_id")
+  projectId String? @map("project_id")
+  activityLogId String? @map("activity_log_id")
+
+  // AI-triggered notifications carry the original action description
+  aiTriggered    Boolean @default(false) @map("ai_triggered")
+  aiActorName    String? @map("ai_actor_name")
+
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read, createdAt])
+  @@map("notifications")
+}
